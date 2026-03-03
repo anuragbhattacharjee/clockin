@@ -1,0 +1,41 @@
+name: clockin
+base: core22
+version: '1.0.0'
+summary: Clock in, clock out — a slick CLI time tracker
+description: |
+  A simple, colorful terminal time tracker. Clock in when you start,
+  clock out when you stop. Tag sessions, view weekly/monthly summaries,
+  and export to CSV.
+
+  Commands:
+    clockin start "Task"                 # live foreground timer
+    clockin start "Task" --tag work      # with tags
+    clockin stop                         # stop + session report
+    clockin status                       # check elapsed time
+    clockin log                          # session history
+    clockin log --tag work               # filter by tag
+    clockin summary week                 # weekly summary
+    clockin summary month                # monthly summary
+    clockin export                       # export to CSV
+    clockin delete <id>                  # delete a session
+
+  Background usage (standard Linux tools):
+    nohup clockin start "Task" &
+    clockin start "Task" & disown
+    systemd-run --user clockin start "Task"
+
+grade: stable
+confinement: strict
+
+apps:
+  clockin:
+    command: bin/clockin
+    plugs:
+      - home
+
+parts:
+  clockin:
+    plugin: nil
+    source: .
+    override-build: |
+      install -Dm755 clockin.py $SNAPCRAFT_PART_INSTALL/bin/clockin
