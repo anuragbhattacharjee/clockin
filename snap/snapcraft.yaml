@@ -1,6 +1,7 @@
 name: clockin
 base: core22
-version: '1.0.0'
+version: '1.1.0'
+title: clockin
 summary: Clock in, clock out — a slick CLI time tracker
 description: |
   A simple, colorful terminal time tracker. Clock in when you start,
@@ -13,6 +14,9 @@ description: |
     clockin stop                         # stop + session report
     clockin status                       # check elapsed time
     clockin log                          # session history
+    clockin log --date today             # today's sessions
+    clockin log --date yesterday         # yesterday's sessions
+    clockin log --date 2026-03-05        # specific date
     clockin log --tag work               # filter by tag
     clockin summary week                 # weekly summary
     clockin summary month                # monthly summary
@@ -23,6 +27,12 @@ description: |
     nohup clockin start "Task" &
     clockin start "Task" & disown
     systemd-run --user clockin start "Task"
+
+license: MIT
+contact: https://github.com/anuragbhattacharjee/clockin/issues
+issues: https://github.com/anuragbhattacharjee/clockin/issues
+source-code: https://github.com/anuragbhattacharjee/clockin
+website: https://snapcraft.io/clockin
 
 grade: stable
 confinement: strict

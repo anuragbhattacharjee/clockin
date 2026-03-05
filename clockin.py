@@ -8,6 +8,9 @@ Usage:
   clockin stop                                   # stop + show report
   clockin status                                 # check elapsed
   clockin log                                    # recent sessions
+  clockin log --date today                       # today's sessions
+  clockin log --date yesterday                   # yesterday's sessions
+  clockin log --date 2026-03-05                  # specific date
   clockin log --tag work                         # filter by tag
   clockin delete <session_id>                    # delete a session
   clockin export                                 # export all to CSV
@@ -34,7 +37,7 @@ from pathlib import Path
 # ─── Paths ────────────────────────────────────────────────────────────────────
 DATA_DIR  = Path.home() / ".clockin"
 SESSIONS  = DATA_DIR / "sessions.json"
-STATEFILE = DATA_DIR / "tracker.state"
+STATEFILE = DATA_DIR / "clockin.state"
 
 # ─── ANSI Colors ──────────────────────────────────────────────────────────────
 class C:
@@ -86,6 +89,7 @@ def append_session(session):
     sessions = load_sessions()
     sessions.append(session)
     save_sessions(sessions)
+    return session
 
 def load_state():
     if not STATEFILE.exists():
@@ -119,31 +123,49 @@ def next_id(sessions):
         return 1
     return max(s.get("id", 0) for s in sessions) + 1
 
+def resolve_date(date_str):
+    """Resolve 'today', 'yesterday', or YYYY-MM-DD to a date string."""
+    if not date_str:
+        return None
+    if date_str.lower() == "today":
+        return datetime.now().strftime("%Y-%m-%d")
+    if date_str.lower() == "yesterday":
+        return (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    # validate format
+    try:
+        datetime.strptime(date_str, "%Y-%m-%d")
+        return date_str
+    except ValueError:
+        print(c(C.RED, f"✘  Invalid date format: '{date_str}'. Use YYYY-MM-DD, 'today', or 'yesterday'."))
+        sys.exit(1)
+
 # ─── Report ───────────────────────────────────────────────────────────────────
-def print_report(state, end_time=None):
-    end_time   = end_time or time.time()
-    started_dt = datetime.fromtimestamp(state["started"])
-    ended_dt   = datetime.fromtimestamp(end_time)
-    duration   = end_time - state["started"]
-    title      = state.get("title", "Untitled")
-    tags       = state.get("tags", [])
+def print_report(session):
+    """Print session report. Expects a fully saved session dict."""
+    title    = session.get("title", "Untitled")
+    tags     = session.get("tags", [])
+    sid      = session.get("id", "?")
+    duration = session.get("duration", 0)
+    started  = session.get("started_at", "")
+    ended    = session.get("ended_at", "")
 
     today_str  = datetime.now().strftime("%Y-%m-%d")
     sessions   = load_sessions()
     today_sess = [s for s in sessions if s["ended_at"][:10] == today_str]
-    today_secs = sum(s["duration"] for s in today_sess) + duration
-    today_count= len(today_sess) + 1
+    today_secs = sum(s["duration"] for s in today_sess)
+    today_count= len(today_sess)
 
     w = 54
     print()
     print(divider("─", w))
     print(f"  {c(C.BOLD + C.CYAN, 'Session Report')}")
     print(divider("─", w))
+    print(f"  {c(C.GREY, 'ID')}       : {c(C.YELLOW, f'#{sid}')}")
     print(f"  {c(C.GREY, 'Task')}     : {c(C.WHITE + C.BOLD, title)}")
     if tags:
         print(f"  {c(C.GREY, 'Tags')}     : {fmt_tags(tags)}")
-    print(f"  {c(C.GREY, 'Started')} : {c(C.YELLOW, started_dt.strftime('%Y-%m-%d %H:%M:%S'))}")
-    print(f"  {c(C.GREY, 'Ended')}   : {c(C.YELLOW, ended_dt.strftime('%Y-%m-%d %H:%M:%S'))}")
+    print(f"  {c(C.GREY, 'Started')} : {c(C.YELLOW, started.replace('T', ' '))}")
+    print(f"  {c(C.GREY, 'Ended')}   : {c(C.YELLOW, ended.replace('T', ' '))}")
     print(f"  {c(C.GREY, 'Duration')}: {c(C.GREEN + C.BOLD, fmt_duration(duration))}")
     print(divider("─", w))
     print(f"  {c(C.GREY, 'Sessions today')} : {c(C.MAGENTA, str(today_count))}")
@@ -156,7 +178,7 @@ def cmd_start(title, tags):
     state = load_state()
     if state:
         print(c(C.YELLOW, f"⚠  Already tracking: {state.get('title', 'Untitled')}"))
-        print(c(C.GREY,   "   Run `tracker stop` first."))
+        print(c(C.GREY,   "   Run `clockin stop` first."))
         sys.exit(1)
 
     ensure_dir()
@@ -164,10 +186,7 @@ def cmd_start(title, tags):
     state = {"title": title or "Untitled", "started": now, "tags": tags}
     save_state(state)
 
-    def handle_sigint(sig, frame):
-        end = time.time()
-        print("\r" + " " * 70 + "\r", end="", flush=True)
-        print(c(C.YELLOW, "\n⏹  Timer stopped."))
+    def finish(end):
         session = {
             "id":         next_id(load_sessions()),
             "title":      state["title"],
@@ -176,9 +195,16 @@ def cmd_start(title, tags):
             "ended_at":   datetime.fromtimestamp(end).isoformat(timespec="seconds"),
             "duration":   end - state["started"],
         }
-        append_session(session)
+        saved = append_session(session)
         clear_state()
-        print_report(state, end_time=end)
+        return saved
+
+    def handle_sigint(sig, frame):
+        end = time.time()
+        print("\r" + " " * 70 + "\r", end="", flush=True)
+        print(c(C.YELLOW, "\n⏹  Timer stopped."))
+        saved = finish(end)
+        print_report(saved)
         sys.exit(0)
 
     signal.signal(signal.SIGINT, handle_sigint)
@@ -214,10 +240,10 @@ def cmd_stop():
         "ended_at":   datetime.fromtimestamp(end).isoformat(timespec="seconds"),
         "duration":   end - state["started"],
     }
-    append_session(session)
+    saved = append_session(session)
     clear_state()
     print(c(C.GREEN, "\n✔  Timer stopped."))
-    print_report(state, end_time=end)
+    print_report(saved)
 
 
 def cmd_status():
@@ -237,28 +263,34 @@ def cmd_status():
     print()
 
 
-def cmd_log(n=10, tag_filter=None):
-    sessions = load_sessions()
+def cmd_log(n=10, tag_filter=None, date_filter=None):
+    sessions  = load_sessions()
+    date_str  = resolve_date(date_filter)
+
     if tag_filter:
         sessions = [s for s in sessions if tag_filter in s.get("tags", [])]
+    if date_str:
+        sessions = [s for s in sessions if s["ended_at"][:10] == date_str]
+
     if not sessions:
         print(c(C.GREY, "  No sessions found."))
         return
+
     recent = sessions[-n:][::-1]
-    w = 54
+    w = 58
     print()
     print(divider("─", w))
     header = f"Last {len(recent)} Sessions"
-    if tag_filter:
-        header += f"  #{tag_filter}"
+    if date_str:    header += f"  ({date_str})"
+    if tag_filter:  header += f"  #{tag_filter}"
     print(f"  {c(C.BOLD + C.CYAN, header)}")
     print(divider("─", w))
     for s in recent:
-        sid   = c(C.GREY, f"[{s.get('id', '?'):>3}]")
+        sid   = c(C.YELLOW, f"[#{s.get('id', '?'):>3}]")
         date  = s["ended_at"][:10]
         ttime = s["ended_at"][11:19]
         dur   = fmt_duration_short(s["duration"]).rjust(9)
-        title = s["title"][:24].ljust(24)
+        title = s["title"][:22].ljust(22)
         tags  = fmt_tags(s.get("tags", []))
         print(f"  {sid} {c(C.GREY, date)} {c(C.GREY, ttime)}  {c(C.WHITE, title)}  {c(C.GREEN, dur)}  {tags}")
     print(divider("─", w))
@@ -270,19 +302,19 @@ def cmd_delete(session_id):
     matched  = [s for s in sessions if s.get("id") == session_id]
     if not matched:
         print(c(C.RED, f"✘  No session with ID {session_id}."))
-        print(c(C.GREY, "   Run `tracker log` to see session IDs."))
+        print(c(C.GREY, "   Run `clockin log` to see session IDs."))
         sys.exit(1)
 
     s = matched[0]
     print()
     print(f"  {c(C.YELLOW, 'Delete this session?')}")
-    print(f"  [{s.get('id')}] {s['title']}  {c(C.GREY, s['ended_at'][:10])}  {c(C.GREEN, fmt_duration_short(s['duration']))}")
+    print(f"  [#{s.get('id')}] {s['title']}  {c(C.GREY, s['ended_at'][:10])}  {c(C.GREEN, fmt_duration_short(s['duration']))}")
     confirm = input(f"\n  {c(C.GREY, 'Type')} {c(C.RED, 'yes')} {c(C.GREY, 'to confirm: ')}").strip().lower()
     if confirm != "yes":
         print(c(C.GREY, "  Cancelled."))
         return
     save_sessions([s for s in sessions if s.get("id") != session_id])
-    print(c(C.GREEN, f"✔  Session {session_id} deleted."))
+    print(c(C.GREEN, f"✔  Session #{session_id} deleted."))
     print()
 
 
@@ -296,7 +328,7 @@ def cmd_export(tag_filter=None, out=None):
 
     if not out:
         ts  = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = str(DATA_DIR / f"tracker_export_{ts}.csv")
+        out = str(DATA_DIR / f"clockin_export_{ts}.csv")
 
     with open(out, "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["id", "title", "tags", "started_at", "ended_at", "duration_seconds", "duration"])
@@ -342,16 +374,21 @@ def cmd_summary(period, tag_filter=None):
     by_day  = {}
     by_task = {}
     by_tag  = {}
+    # group sessions by task name, keeping track of IDs
+    task_ids = {}
     for s in filtered:
         day = s["ended_at"][:10]
         by_day[day]  = by_day.get(day, 0) + s["duration"]
         t = s["title"]
         by_task[t]   = by_task.get(t, 0) + s["duration"]
+        if t not in task_ids:
+            task_ids[t] = []
+        task_ids[t].append(str(s.get("id", "?")))
         for tag in s.get("tags", []):
             by_tag[tag] = by_tag.get(tag, 0) + s["duration"]
 
     total = sum(s["duration"] for s in filtered)
-    w     = 54
+    w     = 58
 
     print()
     print(divider("─", w))
@@ -374,16 +411,18 @@ def cmd_summary(period, tag_filter=None):
         dur      = fmt_duration_short(by_day[day]).rjust(9)
         print(f"  {c(C.GREY, dt_label)}  {bar}  {c(C.GREEN, dur)}")
 
-    # Top tasks
+    # Top tasks with IDs
     print()
     print(f"  {c(C.BOLD + C.YELLOW, 'Top Tasks')}")
     print(divider("╌", w))
     for title, secs in sorted(by_task.items(), key=lambda x: -x[1])[:8]:
-        pct  = int((secs / total) * 100)
-        t    = title[:28].ljust(28)
-        d    = fmt_duration_short(secs).rjust(9)
-        bar  = c(C.MAGENTA, "▪" * (pct // 5))
+        pct   = int((secs / total) * 100)
+        ids   = ", ".join(f"#{i}" for i in task_ids.get(title, []))
+        t     = title[:24].ljust(24)
+        d     = fmt_duration_short(secs).rjust(9)
+        bar   = c(C.MAGENTA, "▪" * (pct // 5))
         print(f"  {c(C.WHITE, t)} {c(C.GREEN, d)}  {bar} {c(C.GREY, f'{pct}%')}")
+        print(f"  {c(C.GREY, f'  sessions: {ids}')}")
 
     # Tag breakdown
     if by_tag:
@@ -414,8 +453,9 @@ def main():
     sub.add_parser("status", help="Show current timer status")
 
     p_log = sub.add_parser("log", help="Show recent sessions")
-    p_log.add_argument("-n",    type=int, default=10)
-    p_log.add_argument("--tag", default=None)
+    p_log.add_argument("-n",     type=int, default=10)
+    p_log.add_argument("--tag",  default=None)
+    p_log.add_argument("--date", default=None, help="today, yesterday, or YYYY-MM-DD")
 
     p_del = sub.add_parser("delete", help="Delete a session by ID")
     p_del.add_argument("id", type=int)
@@ -433,7 +473,7 @@ def main():
     if   args.cmd == "start":   cmd_start(args.title, parse_tags(args.tag))
     elif args.cmd == "stop":    cmd_stop()
     elif args.cmd == "status":  cmd_status()
-    elif args.cmd == "log":     cmd_log(args.n, args.tag)
+    elif args.cmd == "log":     cmd_log(args.n, args.tag, args.date)
     elif args.cmd == "delete":  cmd_delete(args.id)
     elif args.cmd == "export":  cmd_export(args.tag, args.out)
     elif args.cmd == "summary": cmd_summary(args.period, args.tag)

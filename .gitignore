@@ -1,0 +1,10 @@
+# Snapcraft build artifacts
+parts/
+stage/
+prime/
+*.snap
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
